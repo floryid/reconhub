@@ -9,6 +9,8 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
+    QComboBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QHeaderView,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -41,9 +44,12 @@ class ScanWorker(QThread):
     progress = Signal(str)
     event = Signal(str, object)
 
-    def __init__(self, target: str) -> None:
+    def __init__(self, target: str, active_testing: bool, payload_profile: str, max_param_tests: int) -> None:
         super().__init__()
         self.target = target
+        self.active_testing = bool(active_testing)
+        self.payload_profile = payload_profile
+        self.max_param_tests = int(max_param_tests)
 
     def run(self) -> None:
         try:
@@ -54,6 +60,9 @@ class ScanWorker(QThread):
 
     async def _scan(self):
         settings = AppSettings.default(target=self.target, workspace=Path("workspace-gui"))
+        settings.security.active_testing = bool(self.active_testing)
+        settings.security.payload_profile = str(self.payload_profile or "modern")
+        settings.security.max_parameter_tests = max(1, int(self.max_param_tests))
         orchestrator = ReconOrchestrator(
             settings=settings,
             store=SQLiteStore(settings.database.sqlite_path),
@@ -65,6 +74,7 @@ class ScanWorker(QThread):
             "javascript": "Analyzing JavaScript",
             "archive": "Collecting URL archive",
             "parameters": "Clustering parameters",
+            "parameter_probe": "Active parameter testing",
             "reflection": "Running reflection analysis",
             "technology": "Fingerprinting technology",
             "graph": "Building endpoint graph",
@@ -80,6 +90,8 @@ class ScanWorker(QThread):
             "javascript",
             "archive",
             "parameters",
+            "parameter_probe_progress",
+            "parameter_probe",
             "reflection",
             "technology",
             "graph",
@@ -146,6 +158,13 @@ class ReconHubWindow(QMainWindow):
                 border-radius: 12px;
                 padding: 12px 14px;
                 selection-background-color: #0ea5e9;
+            }
+            QCheckBox, QComboBox, QSpinBox {
+                color: #e2e8f0;
+                background: rgba(15, 23, 42, 0.88);
+                border: 1px solid #334155;
+                border-radius: 10px;
+                padding: 8px 10px;
             }
             QPushButton {
                 color: #020617;
@@ -218,6 +237,13 @@ class ReconHubWindow(QMainWindow):
         self.target_input.setPlaceholderText("https://target.com")
         self.scan_button = QPushButton("Scan")
         self.scan_button.setCursor(Qt.PointingHandCursor)
+        self.active_testing_checkbox = QCheckBox("Active testing (localhost/private)")
+        self.payload_profile_combo = QComboBox()
+        self.payload_profile_combo.addItems(["modern", "basic"])
+        self.max_param_tests_spin = QSpinBox()
+        self.max_param_tests_spin.setMinimum(1)
+        self.max_param_tests_spin.setMaximum(200)
+        self.max_param_tests_spin.setValue(25)
         self.status_badge = QLabel("System Ready")
         self.status_badge.setObjectName("statusBadge")
         self.progress_bar = QProgressBar()
@@ -301,9 +327,18 @@ class ReconHubWindow(QMainWindow):
         action_row.addWidget(self.target_input, 1)
         action_row.addWidget(self.scan_button)
 
+        options_row = QHBoxLayout()
+        options_row.addWidget(self.active_testing_checkbox)
+        options_row.addWidget(QLabel("Payload"))
+        options_row.addWidget(self.payload_profile_combo)
+        options_row.addWidget(QLabel("Max Params"))
+        options_row.addWidget(self.max_param_tests_spin)
+        options_row.addStretch(1)
+
         hero_layout.addLayout(top_row)
         hero_layout.addWidget(header_subtitle)
         hero_layout.addLayout(action_row)
+        hero_layout.addLayout(options_row)
         hero_layout.addWidget(self.progress_bar)
 
         layout.addWidget(hero_panel)
@@ -324,7 +359,12 @@ class ReconHubWindow(QMainWindow):
         self._reset_outputs()
         self.log_output.append(f"Memulai scan untuk {target}")
         self.ai_output.setPlainText("Preparing recon engine and warming up modules...")
-        self._worker = ScanWorker(target)
+        self._worker = ScanWorker(
+            target,
+            self.active_testing_checkbox.isChecked(),
+            self.payload_profile_combo.currentText(),
+            self.max_param_tests_spin.value(),
+        )
         self._worker.progress.connect(self._handle_progress)
         self._worker.event.connect(self._handle_event)
         self._worker.finished_scan.connect(self._handle_finished_scan)
@@ -334,6 +374,9 @@ class ReconHubWindow(QMainWindow):
     def _set_loading_state(self, active: bool) -> None:
         self.scan_button.setDisabled(active)
         self.target_input.setDisabled(active)
+        self.active_testing_checkbox.setDisabled(active)
+        self.payload_profile_combo.setDisabled(active)
+        self.max_param_tests_spin.setDisabled(active)
         self.progress_bar.setVisible(active)
         if active:
             self.progress_bar.setRange(0, 0)
@@ -358,6 +401,9 @@ class ReconHubWindow(QMainWindow):
         self._set_loading_state(False)
         self.status_badge.setText("Scan Complete")
         self.target_input.setDisabled(False)
+        self.active_testing_checkbox.setDisabled(False)
+        self.payload_profile_combo.setDisabled(False)
+        self.max_param_tests_spin.setDisabled(False)
         self._latest_result = result
         self._latest_output_dir = output_dir if isinstance(output_dir, Path) else None
         self.ai_output.setPlainText(getattr(result, "ai_summary", ""))
@@ -368,6 +414,9 @@ class ReconHubWindow(QMainWindow):
         self._set_loading_state(False)
         self.status_badge.setText("Scan Failed")
         self.target_input.setDisabled(False)
+        self.active_testing_checkbox.setDisabled(False)
+        self.payload_profile_combo.setDisabled(False)
+        self.max_param_tests_spin.setDisabled(False)
         self.ai_output.setPlainText("ReconHub gagal menyelesaikan scan.")
         self.log_output.append(f"Error: {message}")
 
@@ -408,9 +457,28 @@ class ReconHubWindow(QMainWindow):
             if isinstance(form_actions, list):
                 self._set_list_items(self.form_list, form_actions)
             self._render_parameters(payload)
+        elif name == "parameter_probe_progress":
+            if payload.get("enabled", False):
+                tested = payload.get("tested", 0)
+                total = payload.get("total", 0)
+                host = payload.get("host", "")
+                param = payload.get("param", "")
+                probability = payload.get("probability")
+                suffix = f" prob={probability}" if isinstance(probability, int) else ""
+                self.log_output.append(f"[active-test] {tested}/{total} {host} ?{param}{suffix}".strip())
+        elif name == "parameter_probe":
+            if not payload.get("enabled", False):
+                self.log_output.append(f"[active-test] disabled: {payload.get('reason', 'disabled')}")
+            else:
+                self.log_output.append(
+                    f"[active-test] done: tested={payload.get('tested', 0)}/{payload.get('total', 0)} hits={payload.get('hits', 0)} profile={payload.get('profile', '')}"
+                )
         elif name == "technology":
             self._render_technology(payload)
         elif name == "reflection":
+            if payload.get("enabled") is False:
+                self.reflection_output.setPlainText(f"disabled: {payload.get('reason', 'disabled')}")
+                return
             count = payload.get("count", 0)
             items = payload.get("items", [])
             lines = [f"Checked: {count}"]

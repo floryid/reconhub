@@ -47,7 +47,7 @@ def test_parameter_intelligence_groups_common_parameters() -> None:
     updated = asyncio.run(parameter_intelligence_step(result, DummyCrawler(), EventBus()))
     clusters = {cluster.cluster_name: cluster.parameters for cluster in updated.parameter_clusters}
     assert "Search Parameters" in clusters
-    assert "Redirect Parameters" in clusters
+    assert "Redirect/Callback Parameters" in clusters
     assert "ID Parameters" in clusters
     assert "Auth Parameters" in clusters
     assert "File Parameters" in clusters

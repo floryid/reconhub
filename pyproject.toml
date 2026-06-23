@@ -24,6 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+test = ["pytest>=8.3.0"]
 database = [
   "sqlalchemy>=2.0.41",
   "psycopg[binary]>=3.2.9",

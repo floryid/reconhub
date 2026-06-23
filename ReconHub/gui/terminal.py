@@ -73,6 +73,9 @@ class ReconHubTerminal(App[None]):
         yield Header()
         with Container(id="panel"):
             yield Input(placeholder="https://target.com", id="target")
+            yield Input(placeholder="Active testing (localhost/private): off/on", id="active_testing")
+            yield Input(placeholder="Payload profile: modern/basic", id="payload_profile")
+            yield Input(placeholder="Max param tests: 25", id="max_param_tests")
             yield Button("Scan", id="scan")
             yield Static("System ready. Waiting for target.", id="status")
             yield Log(id="log")
@@ -83,6 +86,9 @@ class ReconHubTerminal(App[None]):
         if event.button.id != "scan":
             return
         target = self.query_one("#target", Input).value.strip()
+        active_raw = self.query_one("#active_testing", Input).value.strip().lower()
+        profile_raw = self.query_one("#payload_profile", Input).value.strip().lower()
+        max_tests_raw = self.query_one("#max_param_tests", Input).value.strip()
         log = self.query_one("#log", Log)
         analysis = self.query_one("#analysis", Static)
         status = self.query_one("#status", Static)
@@ -90,12 +96,21 @@ class ReconHubTerminal(App[None]):
         if not target:
             log.write("Masukkan target terlebih dahulu.")
             return
+        active_testing = active_raw in {"1", "true", "on", "yes", "y"}
+        payload_profile = profile_raw if profile_raw in {"modern", "basic"} else "modern"
+        try:
+            max_param_tests = int(max_tests_raw) if max_tests_raw else 25
+        except ValueError:
+            max_param_tests = 25
         scan_button.disabled = True
         self._scan_stage = "Initializing scan pipeline"
         self._start_loading_animation()
         log.write(f"Memulai scan untuk {target}")
         analysis.update("Preparing recon engine and warming up modules...")
         settings = AppSettings.default(target=target, workspace=Path("workspace-tui"))
+        settings.security.active_testing = bool(active_testing)
+        settings.security.payload_profile = payload_profile
+        settings.security.max_parameter_tests = max(1, int(max_param_tests))
         orchestrator = ReconOrchestrator(
             settings=settings,
             store=SQLiteStore(settings.database.sqlite_path),
@@ -107,6 +122,7 @@ class ReconHubTerminal(App[None]):
             "javascript": "Analyzing JavaScript",
             "archive": "Collecting URL archive",
             "parameters": "Clustering parameters",
+            "parameter_probe": "Active parameter testing",
             "reflection": "Running reflection analysis",
             "technology": "Fingerprinting technology",
             "graph": "Building endpoint graph",
@@ -115,6 +131,34 @@ class ReconHubTerminal(App[None]):
         }
         for event_name, label in stage_labels.items():
             orchestrator.events.subscribe(event_name, lambda _evt, stage=label: self._update_stage(stage))
+        orchestrator.events.subscribe(
+            "parameter_probe_progress",
+            lambda evt: log.write(
+                f"[active-test] {evt.payload.get('tested', 0)}/{evt.payload.get('total', 0)} {evt.payload.get('host', '')} ?{evt.payload.get('param', '')} prob={evt.payload.get('probability', '-')}"
+            )
+            if evt.payload.get("enabled", False)
+            else None,
+        )
+        orchestrator.events.subscribe(
+            "parameter_probe",
+            lambda evt: log.write(
+                f"[active-test] done tested={evt.payload.get('tested', 0)}/{evt.payload.get('total', 0)} hits={evt.payload.get('hits', 0)} profile={evt.payload.get('profile', '')}"
+            )
+            if evt.payload.get("enabled", False)
+            else log.write(f"[active-test] disabled: {evt.payload.get('reason', 'disabled')}"),
+        )
+        orchestrator.events.subscribe(
+            "reflection",
+            lambda evt: log.write(f"[reflection] disabled: {evt.payload.get('reason', 'disabled')}")
+            if evt.payload.get("enabled") is False
+            else None,
+        )
+        orchestrator.events.subscribe(
+            "finding",
+            lambda evt: log.write(
+                f"[finding] {evt.payload.get('severity', 'info')} {evt.payload.get('title', '')} | {evt.payload.get('evidence', '')}"
+            ),
+        )
         try:
             result = await orchestrator.scan()
         except Exception as exc:

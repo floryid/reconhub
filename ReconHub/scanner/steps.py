@@ -15,9 +15,12 @@ from ReconHub.core.models import (
     ScanResult,
     TechnologyFingerprint,
 )
+from ReconHub.core.scope import is_safe_active_target
+from ReconHub.core.settings import SecurityTestingSettings
 from ReconHub.crawler.async_crawler import AsyncCrawler
 from ReconHub.http.client import HTTPClient
 from ReconHub.javascript.analyzer import SmartJSAnalyzer
+from ReconHub.scanner.payloads import get_payloads
 
 SEARCH_NAMES = {"q", "query", "search", "keyword"}
 ID_NAMES = {"id", "uid", "pid", "userid"}
@@ -255,8 +258,94 @@ async def parameter_intelligence_step(result: ScanResult, crawler: AsyncCrawler,
     return result
 
 
-async def reflection_step(result: ScanResult, http: HTTPClient, events: EventBus) -> ScanResult:
-    payload = '"><svg/onload=alert(1)>'
+async def parameter_probe_step(
+    result: ScanResult, http: HTTPClient, security: SecurityTestingSettings, events: EventBus
+) -> ScanResult:
+    if not security.active_testing:
+        events.emit("parameter_probe", enabled=False, reason="disabled")
+        return result
+    if not is_safe_active_target(result.target):
+        events.emit("parameter_probe", enabled=False, reason="target_not_allowed")
+        return result
+
+    payloads = get_payloads(security.payload_profile)
+    candidates = list(result.discovered_parameters)[: max(1, security.max_parameter_tests)]
+    hosts = result.alive_hosts[:3] or [result.target]
+    total = len(hosts) * len(candidates) * len(payloads)
+    tested = 0
+    hits = 0
+    for host in hosts:
+        for param in candidates:
+            for payload in payloads:
+                tested += 1
+                response = await http.safe_get(host, params={param: payload})
+                if not response.get("ok"):
+                    if tested == 1 or tested % 10 == 0:
+                        events.emit(
+                            "parameter_probe_progress",
+                            enabled=True,
+                            tested=tested,
+                            total=total,
+                            host=host,
+                            param=param,
+                            status="request_failed",
+                        )
+                    continue
+                body = response.get("text", "")
+                content_type = response.get("content_type", "").lower()
+                probability = _estimate_xss_probability(body, content_type, payload)
+                if tested == 1 or tested % 5 == 0 or probability >= 80:
+                    events.emit(
+                        "parameter_probe_progress",
+                        enabled=True,
+                        tested=tested,
+                        total=total,
+                        host=host,
+                        param=param,
+                        probability=probability,
+                        profile=security.payload_profile,
+                    )
+                if probability >= 80:
+                    hits += 1
+                    finding = Finding(
+                        category="xss",
+                        title="Parameter reflection candidate (local active test)",
+                        severity="high",
+                        evidence=f"{host} | param={param}",
+                        confidence=probability,
+                        metadata={"payload_profile": security.payload_profile},
+                    )
+                    _append_unique_finding(result, finding, events, "parameter_probe")
+                    if security.stop_on_first_high:
+                        break
+            if security.stop_on_first_high and hits:
+                break
+        if security.stop_on_first_high and hits:
+            break
+    events.emit(
+        "parameter_probe",
+        enabled=True,
+        tested=tested,
+        hits=hits,
+        profile=security.payload_profile,
+        total=total,
+        stopped=bool(security.stop_on_first_high and hits),
+    )
+    return result
+
+
+async def reflection_step(
+    result: ScanResult, http: HTTPClient, security: SecurityTestingSettings, events: EventBus
+) -> ScanResult:
+    if not security.active_testing:
+        events.emit("reflection", enabled=False, reason="disabled", count=0, items=[])
+        return result
+    if not is_safe_active_target(result.target):
+        events.emit("reflection", enabled=False, reason="target_not_allowed", count=0, items=[])
+        return result
+
+    payloads = get_payloads(security.payload_profile)
+    payload = payloads[1] if len(payloads) > 1 else payloads[0]
     reflection_items: list[str] = []
     for host in result.alive_hosts[:3] or [result.target]:
         response = await http.safe_get(host, params={"q": payload})
@@ -285,6 +374,7 @@ async def reflection_step(result: ScanResult, http: HTTPClient, events: EventBus
             _append_unique_finding(result, finding, events, "reflection")
     events.emit(
         "reflection",
+        enabled=True,
         count=len(result.reflection_results),
         items=_dedupe_strings(reflection_items),
     )
@@ -418,17 +508,40 @@ async def ai_prioritization_step(result: ScanResult, assistant: AIAssistant, eve
 
 
 def _estimate_xss_probability(body: str, content_type: str, payload: str) -> int:
-    if "html" not in content_type:
+    content = (content_type or "").lower()
+    body_text = body or ""
+    if not payload or payload not in body_text:
+        if "html" in content:
+            return 15
+        if "json" in content or "javascript" in content:
+            return 10
         return 5
-    if payload not in body:
-        return 15
-    score = 45
-    if "<svg" in body:
+
+    score = 30
+    if "html" in content:
         score += 20
-    if "onload=" in body:
-        score += 15
-    if '"' in body:
+    elif "json" in content or "javascript" in content:
+        score += 8
+    elif "xml" in content:
         score += 10
-    if "<script" in body:
-        score += 5
+    else:
+        score += 4
+
+    lowered = body_text.lower()
+    if "&lt;" in lowered or "&gt;" in lowered or "&quot;" in lowered or "&#x" in lowered:
+        score -= 8
+
+    if "<svg" in lowered:
+        score += 16
+    if "onload=" in lowered or "onerror=" in lowered or "ontoggle=" in lowered or "onfocus=" in lowered:
+        score += 14
+    if "<script" in lowered or "</script" in lowered:
+        score += 8
+    if '"' in body_text:
+        score += 8
+    if "'" in body_text:
+        score += 6
+
+    if score < 1:
+        return 1
     return min(score, 95)

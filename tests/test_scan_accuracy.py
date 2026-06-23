@@ -2,11 +2,12 @@ import asyncio
 
 from ReconHub.core.events import EventBus
 from ReconHub.core.models import JSAnalysis, ScanResult, TechnologyFingerprint
+from ReconHub.core.settings import SecurityTestingSettings
 from ReconHub.core.settings import normalize_target
 from ReconHub.javascript.analyzer import SmartJSAnalyzer
 from ReconHub.plugins.graphql import GraphQLPlugin
 from ReconHub.plugins.headers import HeadersPlugin
-from ReconHub.scanner.steps import graph_step, subdomain_discovery_step
+from ReconHub.scanner.steps import graph_step, parameter_probe_step, subdomain_discovery_step
 
 
 def test_subdomain_discovery_uses_real_target_host_only() -> None:
@@ -74,3 +75,52 @@ def test_headers_plugin_reports_only_missing_headers() -> None:
         )
     )
     assert no_issue["findings"] == []
+
+
+class DummyProbeHTTP:
+    def __init__(self, reflect_param: str = "q") -> None:
+        self.reflect_param = reflect_param
+
+    async def safe_get(self, url: str, params: dict[str, str] | None = None) -> dict:
+        payload = ""
+        if isinstance(params, dict) and self.reflect_param in params:
+            payload = str(params.get(self.reflect_param, ""))
+        return {
+            "ok": True,
+            "status_code": 200,
+            "text": f"<html><body>echo:{payload}</body></html>",
+            "headers": {"content-type": "text/html"},
+            "url": url,
+            "content_type": "text/html",
+        }
+
+
+def test_parameter_probe_step_disabled_by_default() -> None:
+    events = EventBus()
+    result = ScanResult(target="http://127.0.0.1:8000", alive_hosts=["http://127.0.0.1:8000"], discovered_parameters=["q"])
+    security = SecurityTestingSettings(active_testing=False, payload_profile="modern", max_parameter_tests=1)
+    updated = asyncio.run(parameter_probe_step(result, DummyProbeHTTP(), security, events))
+    assert not any(item.category == "xss" for item in updated.findings)
+
+
+def test_parameter_probe_step_finds_reflection_on_safe_target() -> None:
+    events = EventBus()
+    captured: list[dict] = []
+    events.subscribe("parameter_probe", lambda evt: captured.append(dict(evt.payload)))
+    result = ScanResult(target="http://127.0.0.1:8000", alive_hosts=["http://127.0.0.1:8000"], discovered_parameters=["q"])
+    security = SecurityTestingSettings(active_testing=True, payload_profile="basic", max_parameter_tests=1, stop_on_first_high=True)
+    updated = asyncio.run(parameter_probe_step(result, DummyProbeHTTP("q"), security, events))
+    assert any(item.category == "xss" for item in updated.findings)
+    assert captured and captured[-1].get("enabled") is True
+
+
+def test_parameter_probe_step_is_blocked_on_public_target() -> None:
+    events = EventBus()
+    captured: list[dict] = []
+    events.subscribe("parameter_probe", lambda evt: captured.append(dict(evt.payload)))
+    result = ScanResult(target="https://example.com", alive_hosts=["https://example.com"], discovered_parameters=["q"])
+    security = SecurityTestingSettings(active_testing=True, payload_profile="basic", max_parameter_tests=1, stop_on_first_high=True)
+    updated = asyncio.run(parameter_probe_step(result, DummyProbeHTTP("q"), security, events))
+    assert not any(item.category == "xss" for item in updated.findings)
+    assert captured and captured[-1].get("enabled") is False
+    assert captured[-1].get("reason") == "target_not_allowed"

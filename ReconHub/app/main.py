@@ -19,6 +19,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--format", nargs="*", default=["json", "md", "html"], choices=["json", "md", "html", "pdf"])
     parser.add_argument("--crawl-depth", type=int, default=None, help="Kedalaman crawl internal (default: 2)")
     parser.add_argument("--crawl-pages", type=int, default=None, help="Maksimal halaman internal yang di-crawl (default: 12)")
+    parser.add_argument("--active-testing", action="store_true", help="Aktifkan active parameter testing (dibatasi untuk localhost/private)")
+    parser.add_argument("--payload-profile", default="modern", choices=["basic", "modern"], help="Profil payload untuk active testing")
+    parser.add_argument("--max-param-tests", type=int, default=25, help="Maksimal parameter yang diuji (default: 25)")
     return parser
 
 
@@ -33,12 +36,24 @@ def _normalize_formats(formats: list[str]) -> list[str]:
     return result
 
 
-async def run_scan(target: str, workspace: str, formats: list[str], crawl_depth: int | None, crawl_pages: int | None) -> Path:
+async def run_scan(
+    target: str,
+    workspace: str,
+    formats: list[str],
+    crawl_depth: int | None,
+    crawl_pages: int | None,
+    active_testing: bool,
+    payload_profile: str,
+    max_param_tests: int,
+) -> Path:
     settings = AppSettings.default(target=target, workspace=Path(workspace))
     if crawl_depth is not None:
         settings.crawler.max_depth = max(0, crawl_depth)
     if crawl_pages is not None:
         settings.crawler.max_pages = max(1, crawl_pages)
+    settings.security.active_testing = bool(active_testing)
+    settings.security.payload_profile = payload_profile
+    settings.security.max_parameter_tests = max(1, max_param_tests)
     store = SQLiteStore(settings.database.sqlite_path)
     assistant = AIAssistant(settings.ai)
     orchestrator = ReconOrchestrator(settings=settings, store=store, assistant=assistant)
@@ -72,7 +87,18 @@ async def run_scan(target: str, workspace: str, formats: list[str], crawl_depth:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    output_dir = asyncio.run(run_scan(args.target, args.workspace, args.format, args.crawl_depth, args.crawl_pages))
+    output_dir = asyncio.run(
+        run_scan(
+            args.target,
+            args.workspace,
+            args.format,
+            args.crawl_depth,
+            args.crawl_pages,
+            args.active_testing,
+            args.payload_profile,
+            args.max_param_tests,
+        )
+    )
     print(f"Report akhir tersedia di: {output_dir}")
 
 

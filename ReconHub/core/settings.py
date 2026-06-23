@@ -35,6 +35,14 @@ class CrawlerSettings:
 
 
 @dataclass(slots=True)
+class SecurityTestingSettings:
+    active_testing: bool = False
+    payload_profile: str = "modern"
+    max_parameter_tests: int = 25
+    stop_on_first_high: bool = True
+
+
+@dataclass(slots=True)
 class AppSettings:
     target: str
     workspace: Path
@@ -42,6 +50,7 @@ class AppSettings:
     ai: AISettings = field(default_factory=AISettings)
     http: HTTPSettings = field(default_factory=HTTPSettings)
     crawler: CrawlerSettings = field(default_factory=CrawlerSettings)
+    security: SecurityTestingSettings = field(default_factory=SecurityTestingSettings)
     dark_mode: bool = True
     live_dashboard: bool = True
 

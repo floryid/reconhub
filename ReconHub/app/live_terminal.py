@@ -40,6 +40,8 @@ class LiveTerminalDashboard:
         self.recent_findings: deque[tuple[str, str, str]] = deque(maxlen=8)
         self.seen_finding_keys: set[tuple[str, str, str]] = set()
         self.last_log_message = ""
+        self.parameter_probe_status = "Active testing: disabled"
+        self.parameter_probe_attempts: deque[str] = deque(maxlen=8)
         self.ai_summary = "AI summary belum tersedia."
         self.live: Live | None = None
 
@@ -50,6 +52,8 @@ class LiveTerminalDashboard:
         events.subscribe("javascript", self._on_javascript)
         events.subscribe("archive", self._on_archive)
         events.subscribe("parameters", self._on_parameters)
+        events.subscribe("parameter_probe_progress", self._on_parameter_probe_progress)
+        events.subscribe("parameter_probe", self._on_parameter_probe)
         events.subscribe("reflection", self._on_reflection)
         events.subscribe("technology", self._on_technology)
         events.subscribe("graph", self._on_graph)
@@ -198,6 +202,9 @@ class LiveTerminalDashboard:
         content.append(f"{self._format_lines(list(self.crawled_pages), 'Belum ada halaman yang di-crawl.')}\n\n")
         content.append("Raw Parameters\n", style="bold")
         content.append(f"{self._format_lines(list(self.raw_parameters), 'Belum ada parameter mentah.')}\n\n")
+        content.append("Active Testing\n", style="bold")
+        content.append(f"{self.parameter_probe_status}\n")
+        content.append(f"{self._format_lines(list(self.parameter_probe_attempts), 'Belum ada pengujian aktif.')}\n\n")
         content.append("AI Summary\n", style="bold")
         content.append(self.ai_summary)
         return Panel(content, title="Live Intelligence", border_style="magenta")
@@ -267,8 +274,40 @@ class LiveTerminalDashboard:
             f"Cluster parameter: {event.payload['count']} | raw={len(event.payload.get('raw_parameters', []))} | forms={len(event.payload.get('form_actions', []))} | pages={len(event.payload.get('crawled_pages', []))}"
         )
 
+    def _on_parameter_probe_progress(self, event: Event) -> None:
+        if not event.payload.get("enabled", False):
+            return
+        tested = event.payload.get("tested", 0)
+        total = event.payload.get("total", 0)
+        host = event.payload.get("host", "")
+        param = event.payload.get("param", "")
+        probability = event.payload.get("probability")
+        suffix = f" prob={probability}" if isinstance(probability, int) else ""
+        self.parameter_probe_attempts.appendleft(f"{tested}/{total} {host} ?{param}{suffix}".strip())
+        if tested == 1 or tested % 10 == 0:
+            self._log(f"Active parameter test progress: {tested}/{total}")
+
+    def _on_parameter_probe(self, event: Event) -> None:
+        enabled = bool(event.payload.get("enabled", False))
+        if not enabled:
+            reason = str(event.payload.get("reason", "disabled"))
+            self.parameter_probe_status = f"Active testing: disabled ({reason})"
+            self._log(f"Active testing disabled: {reason}")
+            return
+        tested = int(event.payload.get("tested", 0) or 0)
+        total = int(event.payload.get("total", 0) or 0)
+        hits = int(event.payload.get("hits", 0) or 0)
+        profile = str(event.payload.get("profile", "modern"))
+        stopped = bool(event.payload.get("stopped", False))
+        stop_note = " (stopped on first high)" if stopped else ""
+        self.parameter_probe_status = f"Active testing: profile={profile} tested={tested}/{total} hits={hits}{stop_note}"
+        self._log(f"Active testing done: tested={tested} hits={hits}")
+
     def _on_reflection(self, event: Event) -> None:
         self.stage = "Reflection analysis"
+        if event.payload.get("enabled") is False:
+            self._log(f"Reflection disabled: {event.payload.get('reason', 'disabled')}")
+            return
         self._log(f"Reflection checked: {event.payload['count']}")
 
     def _on_technology(self, event: Event) -> None:
