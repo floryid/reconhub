@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reconhub-ai"
+version = "0.1.0"
+description = "Modern bug bounty recon and prioritization platform"
+readme = "README.md"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [{name = "floryid"}]
+dependencies = [
+  "httpx[http2]>=0.28.1",
+  "aiofiles>=24.1.0",
+  "orjson>=3.10.18",
+  "networkx>=3.5",
+  "pyvis>=0.3.2",
+  "plotly>=6.1.2",
+  "pydantic>=2.11.7",
+  "rich>=14.0.0",
+  "textual>=3.5.0",
+  "PySide6>=6.9.1",
+]
+
+[project.optional-dependencies]
+database = [
+  "sqlalchemy>=2.0.41",
+  "psycopg[binary]>=3.2.9",
+  "redis>=6.2.0",
+]
+search = ["elasticsearch>=8.14.0"]
+performance = ["uvloop>=0.21.0; platform_system != 'Windows'"]
+report = ["weasyprint>=65.1"]
+
+[project.scripts]
+reconhub = "ReconHub.app.main:main"
+reconhub-gui = "ReconHub.gui.desktop:run"
+reconhub-tui = "ReconHub.gui.terminal:run"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ReconHub*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
